@@ -1,43 +1,31 @@
 import React from 'react';
 
-const suitSymbols = {
-  S: '♠',
-  H: '♥',
-  D: '♦',
-  C: '♣',
-};
+const Card = ({ card, style }) => {
+  // A professional, styled card back
+  const faceDownBg = "bg-[url('data:image/svg+xml,%3csvg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\" viewBox=\"0 0 100 100\"%3e%3crect width=\"100\" height=\"100\" fill=\"none\"/%3e%3cpath d=\"M-10,10L10,-10 M90,110L110,90\" stroke=\"rgba(255,255,255,0.1)\" stroke-width=\"2\"/%3e%3c/svg%3e')]";
+  
+  if (!card) {
+    return (
+      <div
+        className={`w-20 h-28 bg-gradient-to-br from-blue-600 to-indigo-800 rounded-lg border-2 border-blue-400 shadow-lg ${faceDownBg}`}
+        style={style}
+      ></div>
+    );
+  }
 
-const Card = ({ card, onClick }) => {
-  if (!card) return null;
-
-  const suit = card[0];
-  const value = card.slice(1);
-  const symbol = suitSymbols[suit];
-
-  const isRed = suit === 'H' || suit === 'D';
+  const colorClass = (card.suit === '♥' || card.suit === '♦') ? 'text-red-600' : 'text-black';
+  // A subtle linen texture for the card face
+  const faceUpBg = "bg-[url('data:image/svg+xml,%3csvg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\" viewBox=\"0 0 100 100\"%3e%3crect width=\"100\" height=\"100\" fill=\"none\"/%3e%3cpath d=\"M0,50L100,50 M50,0L50,100\" stroke=\"rgba(0,0,0,0.05)\" stroke-width=\"1\"/%3e%3c/svg%3e')]";
 
   return (
     <div
-      onClick={() => onClick && onClick(card)}
-      style={{
-        border: '1px solid #aaa',
-        borderRadius: 6,
-        width: 50,
-        height: 70,
-        display: 'flex',
-        justifyContent: 'center',
-        alignItems: 'center',
-        margin: 4,
-        cursor: onClick ? 'pointer' : 'default',
-        background: '#fafafa',
-        color: isRed ? 'red' : 'black',
-        userSelect: 'none',
-        fontWeight: 'bold',
-        fontSize: 18,
-        fontFamily: 'monospace',
-      }}
+      className={`w-20 h-28 bg-white rounded-lg shadow-lg flex flex-col justify-between p-2 font-bold text-2xl ${colorClass} ${faceUpBg}`}
+      style={style}
     >
-      {symbol}{value}
+      {/* Top-left value and suit */}
+      <span className="select-none">{card.value}{card.suit}</span>
+      {/* Bottom-right value and suit, rotated */}
+      <span className="self-end rotate-180 select-none">{card.value}{card.suit}</span>
     </div>
   );
 };
