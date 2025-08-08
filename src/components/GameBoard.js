@@ -3,11 +3,13 @@ import { db } from '../firebase';
 import { doc, onSnapshot, updateDoc } from 'firebase/firestore';
 import Player from './Player';
 import Card from './Card';
+import { makeBotBid, chooseBotTrump, playBotCard } from '../bot';
 
 // --- Game Logic Helpers ---
 const SUITS = ['♠', '♥', '♣', '♦'];
 const VALUES = ['J', '9', 'A', '10', 'K', 'Q', '8', '7'];
 const POINTS = { 'J': 3, '9': 2, 'A': 1, '10': 1, 'K': 0, 'Q': 0, '8': 0, '7': 0 };
+const BOT_NAMES = ["Vector", "Glitch", "Domino", "Rogue", "Cypher", "Jolt", "Hex", "Blaze"];
 
 const createDeck = () => SUITS.flatMap(suit => VALUES.map(value => ({ suit, value, points: POINTS[value] })));
 
@@ -20,6 +22,38 @@ const shuffleDeck = (deck) => {
 };
 
 const GameBoard = ({ game, user, roomId, setRoomId }) => {
+
+  // --- Bot "Thinking" Hook ---
+  useEffect(() => {
+    if (game?.gameState) {
+        const { turnIndex, phase, players } = game.gameState;
+        if (turnIndex === -1) return; // Game is paused
+        
+        const currentPlayer = players[turnIndex];
+
+        if (currentPlayer?.isBot && (phase === 'bidding' || phase === 'playing' || phase === 'choose_trump')) {
+            const timer = setTimeout(() => {
+                if (phase === 'bidding') {
+                    const bid = makeBotBid(currentPlayer, game.gameState);
+                    handleBid(bid);
+                } else if (phase === 'choose_trump') {
+                    const suit = chooseBotTrump(currentPlayer);
+                    handleChooseTrumpSuit(suit);
+                } else if (phase === 'playing') {
+                    const action = playBotCard(currentPlayer, game.gameState);
+                    if (action === 'reveal_trump') {
+                        handleRevealTrump(true); // Pass a flag to indicate it's a bot action
+                    } else {
+                        handlePlayCard(action);
+                    }
+                }
+            }, 2000);
+
+            return () => clearTimeout(timer);
+        }
+    }
+  }, [game?.gameState?.turnIndex, game?.gameState?.phase]);
+
 
   // --- Game Initialization for a New Round ---
   const initializeRound = useCallback(async (currentDealerIndex) => {
@@ -51,7 +85,7 @@ const GameBoard = ({ game, user, roomId, setRoomId }) => {
                 currentTrick: [],
                 tricksWon: [0,0,0,0],
                 revealerIndex: null,
-                marriageBonus: 0, // Initialize marriage bonus for the round
+                marriageBonus: 0,
             }
         });
     } catch(err) {
@@ -62,14 +96,105 @@ const GameBoard = ({ game, user, roomId, setRoomId }) => {
   // --- Effect to Start the First Game ---
   useEffect(() => {
     if (game && game.status === 'waiting') {
-      const isRoomFull = game.players.every(p => !p.isDummy);
+      const isRoomFull = game.players.every(p => !p.isDummy || p.isBot);
       if (isRoomFull && user && game.players[0].uid === user.uid) {
-        initializeRound(0); // P1 (index 0) is the first dealer
+        // Game start is now manual via the button
       }
     }
   }, [game, user, initializeRound]);
 
-  // --- Bidding and Trump Selection Logic ---
+  // --- Bot and Bidding Logic ---
+  const addBot = async () => {
+    if (!game) return;
+
+    const roomRef = doc(db, 'rooms', roomId);
+    const { players } = game;
+    const dummyIndex = players.findIndex(p => p.isDummy && !p.isBot);
+
+    if (dummyIndex === -1) {
+        console.error("Room is full, cannot add a bot.");
+        return;
+    }
+
+    const usedNames = players.map(p => p.name);
+    const availableNames = BOT_NAMES.filter(name => !usedNames.includes(name));
+    if (availableNames.length === 0) {
+        console.error("No more unique bot names available.");
+        return;
+    }
+    const botName = availableNames[Math.floor(Math.random() * availableNames.length)];
+    const botAvatar = `https://api.dicebear.com/8.x/pixel-art/svg?seed=${encodeURIComponent(botName)}`;
+
+    const newPlayers = [...players];
+    newPlayers[dummyIndex] = {
+        uid: `bot_${botName.toLowerCase()}`,
+        name: botName,
+        isDummy: true,
+        isBot: true,
+        avatarUrl: botAvatar
+    };
+
+    await updateDoc(roomRef, { players: newPlayers });
+  };
+
+  const kickBot = async (botUid) => {
+    if (!game) return;
+    const roomRef = doc(db, 'rooms', roomId);
+    const { players } = game;
+
+    const botIndex = players.findIndex(p => p.uid === botUid);
+
+    if (botIndex !== -1) {
+        const newPlayers = [...players];
+        newPlayers[botIndex] = { uid: `dummy${botIndex}`, name: 'Waiting...', isDummy: true };
+        await updateDoc(roomRef, { players: newPlayers });
+    }
+  };
+
+  const handleLeaveRoom = async () => {
+    if (!game) return;
+    const roomRef = doc(db, 'rooms', roomId);
+    const { players } = game;
+    const playerIndex = players.findIndex(p => p.uid === user.uid);
+
+    if (playerIndex !== -1) {
+        const newPlayers = [...players];
+        newPlayers[playerIndex] = { uid: `dummy${playerIndex}`, name: 'Waiting...', isDummy: true };
+        try {
+            await updateDoc(roomRef, { players: newPlayers });
+        } catch (err) {
+            console.error("Error leaving room:", err);
+        }
+    }
+    setRoomId(null); // Go back to room manager
+  };
+
+  const handleStartGame = () => {
+    if (user.uid === game.players[0].uid) {
+        const roomRef = doc(db, 'rooms', roomId);
+        const newPlayers = [...game.players];
+        let changed = false;
+        newPlayers.forEach((p, index) => {
+            if (p.isDummy && !p.isBot) {
+                const usedNames = newPlayers.map(pl => pl.name);
+                const availableNames = BOT_NAMES.filter(name => !usedNames.includes(name));
+                const botName = availableNames.length > 0 ? availableNames[Math.floor(Math.random() * availableNames.length)] : `Bot${index}`;
+                const botAvatar = `https://api.dicebear.com/8.x/pixel-art/svg?seed=${encodeURIComponent(botName)}`;
+                newPlayers[index] = { uid: `bot_${botName.toLowerCase()}`, name: botName, isDummy: true, isBot: true, avatarUrl: botAvatar };
+                changed = true;
+            }
+        });
+
+        if (changed) {
+            updateDoc(roomRef, { players: newPlayers }).then(() => {
+                // The useEffect will catch the player update and trigger initializeRound
+            });
+        } else {
+            initializeRound(0);
+        }
+    }
+  };
+
   const handleBid = async (amount) => {
     const { turnIndex, players, bidderRoles } = game.gameState;
     const roomRef = doc(db, 'rooms', roomId);
@@ -158,12 +283,11 @@ const GameBoard = ({ game, user, roomId, setRoomId }) => {
     await updateDoc(roomRef, { gameState: newGameState });
   };
 
-  const handleRevealTrump = async () => {
-    const { players, trumpSuit, highestBid } = game.gameState;
-    const myPlayerIndex = players.findIndex(p => p.uid === user.uid);
+  const handleRevealTrump = async (isBotAction = false) => {
+    const { players, trumpSuit, highestBid, turnIndex } = game.gameState;
+    const revealer = isBotAction ? turnIndex : players.findIndex(p => p.uid === user.uid);
     let marriageBonus = 0;
 
-    // Check all players for marriage at the moment of reveal
     for (let i = 0; i < players.length; i++) {
         const player = players[i];
         const hasKing = player.hand.some(c => c.suit === trumpSuit && c.value === 'K');
@@ -175,56 +299,48 @@ const GameBoard = ({ game, user, roomId, setRoomId }) => {
             const marriageHolderTeamIs1 = i === 0 || i === 2;
 
             if (biddingTeamIs1 === marriageHolderTeamIs1) {
-                marriageBonus = -4; // Bidding team gets a 4-point advantage
+                marriageBonus = -4;
             } else {
-                marriageBonus = 4; // Opponent team gets a 4-point penalty for the bidders
+                marriageBonus = 4;
             }
-            break; // Only one marriage can be counted
+            break;
         }
     }
 
     await updateDoc(doc(db, 'rooms', roomId), { 
         'gameState.trumpRevealed': true,
-        'gameState.revealerIndex': myPlayerIndex,
+        'gameState.revealerIndex': revealer,
         'gameState.marriageBonus': marriageBonus,
     });
   };
 
-  // --- Card Playing and Scoring Logic ---
   const handlePlayCard = async (card) => {
-    const { turnIndex, players, currentTrick, trumpSuit, trumpRevealed, revealerIndex } = game.gameState;
+    const { turnIndex, players, currentTrick, trumpSuit, revealerIndex } = game.gameState;
     const myPlayerIndex = players.findIndex(p => p.uid === user.uid);
     const roomRef = doc(db, 'rooms', roomId);
     
-    if (turnIndex !== myPlayerIndex || game.gameState.phase !== 'playing') return;
+    if (turnIndex !== myPlayerIndex && !players[turnIndex].isBot) return;
+    if (game.gameState.phase !== 'playing') return;
 
-    const myHand = players[myPlayerIndex].hand;
+    const currentHand = players[turnIndex].hand;
     const leadSuit = currentTrick.length > 0 ? currentTrick[0].card.suit : null;
 
-    if (revealerIndex === myPlayerIndex && card.suit !== trumpSuit && myHand.some(c => c.suit === trumpSuit)) {
-        alert("You just revealed the trump. You must play a trump card.");
+    if (revealerIndex === turnIndex && card.suit !== trumpSuit && currentHand.some(c => c.suit === trumpSuit)) {
+        if (!players[turnIndex].isBot) alert("You just revealed the trump. You must play a trump card.");
         return;
     }
-    if (leadSuit && card.suit !== leadSuit && myHand.some(c => c.suit === leadSuit)) {
-        alert("You must follow suit!");
+    if (leadSuit && card.suit !== leadSuit && currentHand.some(c => c.suit === leadSuit)) {
+        if (!players[turnIndex].isBot) alert("You must follow suit!");
         return;
     }
-    if (!leadSuit && card.suit === trumpSuit && trumpRevealed && myHand.some(c => c.suit !== trumpSuit)) {
-        alert("You cannot lead with trump until it is revealed or you have no other suits.");
-        return;
-    }
-
+    
     let newGameState = { ...game.gameState };
     if (revealerIndex !== null) {
         newGameState.revealerIndex = null;
     }
 
-    newGameState.players[myPlayerIndex].hand = myHand.filter(c => !(c.suit === card.suit && c.value === card.value));
+    newGameState.players[turnIndex].hand = currentHand.filter(c => !(c.suit === card.suit && c.value === card.value));
     newGameState.currentTrick = [...currentTrick, { playerIndex: turnIndex, card }];
-
-    if (card.suit === trumpSuit && !trumpRevealed) {
-        newGameState.trumpRevealed = true;
-    }
 
     if (newGameState.currentTrick.length < 4) {
         newGameState.turnIndex = (turnIndex + 1) % 4;
@@ -324,11 +440,13 @@ const GameBoard = ({ game, user, roomId, setRoomId }) => {
   };
 
   const isMyTurn = game.gameState && game.gameState.turnIndex === myPlayerIndex;
+  const isHost = user.uid === game.players[0].uid;
   const canCall = isMyTurn && game.gameState.bidderRoles.first === myPlayerIndex && game.gameState.bidderRoles.second !== null && game.gameState.highestBid.playerIndex !== myPlayerIndex;
   
   const leadSuit = game.gameState?.currentTrick?.length > 0 ? game.gameState.currentTrick[0].card.suit : null;
   const iAmOutOfSuit = leadSuit && !myPlayer?.hand.some(c => c.suit === leadSuit);
   const canShowTrumpButton = isMyTurn && game.gameState?.phase === 'playing' && !game.gameState?.trumpRevealed && iAmOutOfSuit;
+  const canStartGame = isHost && game.players.filter(p => !p.isDummy || p.isBot).length > 1;
 
   return (
     <div className="w-full h-full bg-gray-900 relative overflow-hidden">
@@ -342,18 +460,30 @@ const GameBoard = ({ game, user, roomId, setRoomId }) => {
           player={playerData}
           position={getPlayerPosition(index)}
           isMyHand={playerData.uid === user.uid}
+          isMyTurn={game.gameState?.turnIndex === index}
           gamePhase={game.gameState?.phase}
           onCardClick={handlePlayCard}
+          isHost={isHost}
+          kickBot={kickBot}
         />
       ))}
       
       <div className="absolute top-4 left-4 flex flex-col gap-2 z-20">
-        <button onClick={() => setRoomId(null)} className="px-4 py-2 bg-gray-800/70 text-white font-semibold rounded-lg shadow-lg hover:bg-gray-700 transition-colors text-base md:text-lg">
+        <button onClick={handleLeaveRoom} className="px-4 py-2 bg-gray-800/70 text-white font-semibold rounded-lg shadow-lg hover:bg-gray-700 transition-colors text-base md:text-lg">
           Leave Room
         </button>
+        {game.status === 'waiting' && isHost && (
+            <button onClick={addBot} className="px-4 py-2 bg-purple-800/70 text-white font-semibold rounded-lg shadow-lg hover:bg-purple-700 transition-colors text-base md:text-lg">
+                Add Bot
+            </button>
+        )}
+        {game.status === 'waiting' && canStartGame && (
+            <button onClick={handleStartGame} className="px-4 py-2 bg-green-600/70 text-white font-semibold rounded-lg shadow-lg hover:bg-green-500 transition-colors text-base md:text-lg">
+                Start Game
+            </button>
+        )}
       </div>
 
-      {/* New Top-Right Info Box */}
       <div className="absolute top-4 right-4 bg-black/50 p-4 rounded-lg border border-gray-500 text-white z-20 w-64 md:w-72">
         {game.score && (
           <>
@@ -388,7 +518,6 @@ const GameBoard = ({ game, user, roomId, setRoomId }) => {
               )}
             </div>
             
-            {/* Bidding/Trump Controls moved into the info box */}
             {game.gameState.phase === 'bidding' && isMyTurn && !myPlayer.hasPassed && (
               <div className="mt-4 pt-3 border-t border-gray-600">
                 <div className="flex flex-wrap justify-center gap-2">
@@ -419,14 +548,13 @@ const GameBoard = ({ game, user, roomId, setRoomId }) => {
             )}
             {canShowTrumpButton && (
                 <div className="mt-4 pt-3 border-t border-gray-600">
-                    <button onClick={handleRevealTrump} className="w-full px-4 py-2 bg-teal-600 rounded font-bold hover:bg-teal-500 text-base">SHOW TRUMP</button>
+                    <button onClick={() => handleRevealTrump()} className="w-full px-4 py-2 bg-teal-600 rounded font-bold hover:bg-teal-500 text-base">SHOW TRUMP</button>
                 </div>
             )}
           </>
         )}
       </div>
 
-      {/* Center Trick Area and End of Round Summary */}
       <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2">
         {game.gameState?.phase === 'playing' ? (
           <div className="w-32 h-32 rounded-full bg-black/20 border-2 border-green-600/50 flex items-center justify-center">

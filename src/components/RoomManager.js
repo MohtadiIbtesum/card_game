@@ -3,6 +3,8 @@ import { db, auth } from '../firebase';
 import { doc, setDoc, getDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { signOut } from 'firebase/auth';
 
+const BOT_NAMES = ["Vector", "Glitch", "Domino", "Rogue", "Cypher", "Jolt", "Hex", "Blaze"];
+
 const RoomManager = ({ setRoomId }) => {
   const [inputRoomId, setInputRoomId] = useState('');
   const [error, setError] = useState('');
@@ -13,7 +15,6 @@ const RoomManager = ({ setRoomId }) => {
     const newRoomId = Math.random().toString(36).substring(2, 8).toUpperCase();
     const roomRef = doc(db, 'rooms', newRoomId);
     
-    // Generate an avatar URL using the player's name as a seed
     const avatarUrl = `https://api.dicebear.com/8.x/pixel-art/svg?seed=${encodeURIComponent(user.displayName)}`;
 
     const initialPlayers = [
@@ -28,7 +29,7 @@ const RoomManager = ({ setRoomId }) => {
         players: initialPlayers,
         createdAt: serverTimestamp(),
         status: 'waiting',
-        score: { team1: 0, team2: 0 }, // Initialize score on room creation
+        score: { team1: 0, team2: 0 },
         gameState: null,
       });
       setRoomId(newRoomId);
@@ -53,13 +54,13 @@ const RoomManager = ({ setRoomId }) => {
       if (roomSnap.exists()) {
         const roomData = roomSnap.data();
         
-        const dummyIndex = roomData.players.findIndex(p => p.isDummy);
+        const emptySlotIndex = roomData.players.findIndex(p => p.isDummy && !p.isBot);
 
-        if (dummyIndex !== -1) {
+        if (emptySlotIndex !== -1) {
           if (!roomData.players.some(p => p.uid === user.uid)) {
             const avatarUrl = `https://api.dicebear.com/8.x/pixel-art/svg?seed=${encodeURIComponent(user.displayName)}`;
             const newPlayers = [...roomData.players];
-            newPlayers[dummyIndex] = { uid: user.uid, name: user.displayName, isDummy: false, avatarUrl };
+            newPlayers[emptySlotIndex] = { uid: user.uid, name: user.displayName, isDummy: false, avatarUrl };
             await updateDoc(roomRef, {
               players: newPlayers
             });
@@ -69,7 +70,7 @@ const RoomManager = ({ setRoomId }) => {
           if (roomData.players.some(p => p.uid === user.uid)) {
             setRoomId(inputRoomId.toUpperCase()); // Allow re-joining
           } else {
-            setError('This room is already full.');
+            setError('This room is already full of players and bots.');
           }
         }
       } else {
@@ -78,6 +79,32 @@ const RoomManager = ({ setRoomId }) => {
     } catch (err) {
       setError("Could not join room. Please try again.");
       console.error(err);
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      // Check if the user is currently in a room
+      const currentRoomId = localStorage.getItem('gameRoomId');
+      if (currentRoomId) {
+        const roomRef = doc(db, 'rooms', currentRoomId);
+        const roomSnap = await getDoc(roomRef);
+        if (roomSnap.exists()) {
+          const roomData = roomSnap.data();
+          const playerIndex = roomData.players.findIndex(p => p.uid === user.uid);
+          if (playerIndex !== -1) {
+            const newPlayers = [...roomData.players];
+            // Replace the player with an empty "Waiting..." slot
+            newPlayers[playerIndex] = { uid: `dummy${playerIndex}`, name: 'Waiting...', isDummy: true };
+            await updateDoc(roomRef, { players: newPlayers });
+          }
+        }
+      }
+    } catch (err) {
+      console.error("Error removing player from room on sign out:", err);
+    } finally {
+      // Always sign the user out, even if there was an error updating the room
+      await signOut(auth);
     }
   };
 
@@ -119,7 +146,7 @@ const RoomManager = ({ setRoomId }) => {
         </form>
 
         <button 
-          onClick={() => signOut(auth)} 
+          onClick={handleSignOut} 
           className="mt-8 text-sm text-gray-500 hover:text-gray-300 transition-colors"
         >
           Logout
